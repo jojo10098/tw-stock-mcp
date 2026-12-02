@@ -22,8 +22,9 @@ tag = "v1"
 new_sqlite_classes = ["WatchMonitor"]
 
 # 每分鐘執行的看門狗；UTC 01:00–05:59 = 台北 09:00–13:59，平日。實際檢查由 Durable Object alarm 每數秒執行，限縮在 09:01–13:25
+# 第二個：UTC 07:40、10:40 = 台北 15:40、18:40 平日，保存期交所三大法人期貨未平倉快照（src/index.js 的 FUTURES_CRON 要一致）
 [triggers]
-crons = ["* 1-5 * * 1-5"]
+crons = ["* 1-5 * * 1-5", "40 7,10 * * 1-5"]
 
 # 通知用 Secret（在 Cloudflare 後台新增）：
 #   TELEGRAM_BOT_TOKEN  Telegram Bot 的 token

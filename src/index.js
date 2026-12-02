@@ -21,11 +21,12 @@ import { validateSwingList, swingStatus } from "./swing.js";
 import { WatchMonitor, validateWatchlist, kvGet, kvPut, formatWatchlistAnnouncement, runMonitorTick, watchStatus, armMonitor, setMonitorDeps, sendTelegram, taipeiParts, telegramChatIds } from "./monitor.js";
 import { validatePicksMessage, formatPicksMessage } from "./picks.js";
 import { getInstitutionalTrades, getInstitutionalRanking, getMajorHolders } from "./chips.js";
+import { getFuturesInstitutional, captureFutures } from "./futures.js";
 
 export { WatchMonitor };
 setMonitorDeps({ getQuotes, getDailyHistory, getMinuteHistory });
 
-const SERVER_INFO = { name: "tw-stock-mcp", version: "0.11.1" };
+const SERVER_INFO = { name: "tw-stock-mcp", version: "0.12.0" };
 const SUPPORTED_PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 const INDEX_SYMBOLS = {
@@ -248,6 +249,22 @@ const TOOLS = [
         weeks: { type: "integer", minimum: 1, maximum: 12, description: "history 要幾週，預設 4" },
       },
       required: ["symbols"],
+    },
+  },
+  {
+    name: "get_futures_institutional",
+    description:
+      "【期貨籌碼・期交所 OpenAPI，免費、不吃富果額度】三大法人台指期未平倉口數：每個契約（預設 TX 大台、MTX 小台，可加 TMF 微台）外資、投信、自營商的多方／空方／多空淨額口數（負數＝淨空單）與較前一日增減（netChange），三大法人合計淨額；foreignTx 另給外資大台淨額、日增減、連續增減天數（streak：+N＝連 N 日淨額增加／空單回補，-N＝連 N 日減少／空單加碼）、是否為伺服器紀錄中的最大淨空單；history 為近 N 日序列（新到舊）。資料為盤後約 15:00 後公布，開盤前查詢即前一交易日（看 dataDate）。期交所只提供最新一天，伺服器每天自行保存快照，所以日增減從第二個交易日起才有；期交所抓取失敗時回傳最後一份快照並標示 stale。days 1–20，預設 5。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        contracts: {
+          type: "array",
+          items: { type: "string", enum: ["TX", "MTX", "TMF"] },
+          description: "要查的契約，預設 [\"TX\", \"MTX\"]（TX 臺股期貨、MTX 小型臺指、TMF 微型臺指）",
+        },
+        days: { type: "integer", minimum: 1, maximum: 20, description: "history 要幾個交易日，預設 5" },
+      },
     },
   },
   {
@@ -1145,6 +1162,7 @@ const HANDLERS = {
   get_institutional_trades: (env, args) => getInstitutionalTrades(env, args, chipStore(env)),
   get_institutional_ranking: (env, args) => getInstitutionalRanking(env, args, chipStore(env)),
   get_major_holders: (env, args) => getMajorHolders(env, args, chipStore(env)),
+  get_futures_institutional: (env, args) => getFuturesInstitutional(env, args, chipStore(env)),
 };
 
 // 集保週快照、三大法人日資料存在 Durable Object（與盤中監控共用）；沒有綁定時每次向來源抓
@@ -1180,7 +1198,7 @@ async function handleRpc(env, msg) {
         capabilities: { tools: { listChanged: false } },
         serverInfo: SERVER_INFO,
         instructions:
-          "台股行情。富果 API（上市上櫃皆可，每分鐘 60 次額度）：查價、漲跌停與可否現沖用 get_quotes；大盤背景用 get_market_overview；開盤後走勢與量能用 get_intraday_candles；近 N 日量價、振幅、均線用 get_daily_history；波段策略的大盤濾網、股票池指標與拉回設定用 scan_swing（伺服器端計算，一次 25 檔，比逐檔抓 csv 省很多 token）。證交所 OpenAPI（前一交易日盤後資料，僅上市股票，不吃富果額度）：當沖前先用 get_daytrade_status 確認可否當沖、是否注意／處置；個股融資融券用 get_margin_trading；估值用 get_valuation；全部注意／處置股用 get_alert_lists。籌碼面（免費官方資料，上市上櫃皆可）：個股三大法人買賣超與連買天數用 get_institutional_trades；全市場法人買賣超排行用 get_institutional_ranking；千張大戶持股與週增減用 get_major_holders。注意時段：開盤前或休市日，盤中工具回傳的是最近一個交易日資料，請看 isToday／date。盤中監控：set_daytrade_watchlist 寫入當日當沖條件後，伺服器每數秒自動檢查並以 Telegram 通知（含進場後的停損、第一目標與保本通知）；get_daytrade_watchlist 查看狀態；做空當沖在該檔設 side:\"short\" 並用 priceBelow／invalidAbove。波段盤中通知：set_swing_alerts 寫入持股停損／目標與候選股進場價位（約每 60 秒檢查，價位到了才用 Telegram 通知，持股只送私訊），get_swing_alerts 查看狀態。週選股推播：announce_weekly_picks（新推薦、每日檢查觸發、每日進度、週五週報）。重大事件推播：announce_market_events（峰會、央行、關稅與晶片管制、兩岸與地緣政治等，送 Telegram）。所有工具的個股成交量單位一律為「張」，成交金額為「元」；所有時間為台北時間。",
+          "台股行情。富果 API（上市上櫃皆可，每分鐘 60 次額度）：查價、漲跌停與可否現沖用 get_quotes；大盤背景用 get_market_overview；開盤後走勢與量能用 get_intraday_candles；近 N 日量價、振幅、均線用 get_daily_history；波段策略的大盤濾網、股票池指標與拉回設定用 scan_swing（伺服器端計算，一次 25 檔，比逐檔抓 csv 省很多 token）。證交所 OpenAPI（前一交易日盤後資料，僅上市股票，不吃富果額度）：當沖前先用 get_daytrade_status 確認可否當沖、是否注意／處置；個股融資融券用 get_margin_trading；估值用 get_valuation；全部注意／處置股用 get_alert_lists。籌碼面（免費官方資料，上市上櫃皆可）：個股三大法人買賣超與連買天數用 get_institutional_trades；全市場法人買賣超排行用 get_institutional_ranking；千張大戶持股與週增減用 get_major_holders；三大法人台指期未平倉多空口數（外資淨空單）用 get_futures_institutional（期交所，盤後公布）。注意時段：開盤前或休市日，盤中工具回傳的是最近一個交易日資料，請看 isToday／date。盤中監控：set_daytrade_watchlist 寫入當日當沖條件後，伺服器每數秒自動檢查並以 Telegram 通知（含進場後的停損、第一目標與保本通知）；get_daytrade_watchlist 查看狀態；做空當沖在該檔設 side:\"short\" 並用 priceBelow／invalidAbove。波段盤中通知：set_swing_alerts 寫入持股停損／目標與候選股進場價位（約每 60 秒檢查，價位到了才用 Telegram 通知，持股只送私訊），get_swing_alerts 查看狀態。週選股推播：announce_weekly_picks（新推薦、每日檢查觸發、每日進度、週五週報）。重大事件推播：announce_market_events（峰會、央行、關稅與晶片管制、兩岸與地緣政治等，送 Telegram）。所有工具的個股成交量單位一律為「張」，成交金額為「元」；所有時間為台北時間。",
       });
     }
     case "ping":
@@ -1225,10 +1243,22 @@ function json(body, status = 200, extra = {}) {
   });
 }
 
+// 必須與 wrangler.toml 的 crons 完全一致
+const FUTURES_CRON = "40 7,10 * * 1-5";
+
 export default {
   // Cron 每分鐘一次：只當看門狗，確保 Durable Object 的秒級 alarm 在盤中持續運作；
   // 實際檢查由 WatchMonitor.alarm() 每 N 秒執行（N 依檔數自動調整，見 checkIntervalSeconds）
   async scheduled(event, env, ctx) {
+    // 盤後（台北 15:40、18:40）保存期交所三大法人期貨未平倉快照
+    if (event.cron === FUTURES_CRON) {
+      ctx.waitUntil(
+        captureFutures(chipStore(env))
+          .then((r) => console.log(JSON.stringify({ futuresCapture: r })))
+          .catch((e) => console.log(JSON.stringify({ futuresCaptureError: e.message })))
+      );
+      return;
+    }
     ctx.waitUntil(
       armMonitor(env)
         .then((r) => console.log(JSON.stringify({ monitorArm: r })))
@@ -1331,10 +1361,11 @@ export default {
         for (const [k, fn] of [
           ["institutional", () => getInstitutionalTrades(env, { symbols: ["2330", "8046"], days: 2 })],
           ["majorHolders", () => getMajorHolders(env, { symbols: ["2330"], weeks: 2 }, chipStore(env))],
+          ["futures", () => getFuturesInstitutional(env, { days: 2 }, chipStore(env))],
         ]) {
           try {
             const r = await fn();
-            out[k] = { ok: true, sample: r.results, dataDates: r.dataDates ?? r.latestDate, sourceErrors: r.sourceErrors };
+            out[k] = { ok: true, sample: r.results ?? r.contracts, dataDates: r.dataDates ?? r.latestDate ?? r.dataDate, sourceErrors: r.sourceErrors ?? r.fetchError };
           } catch (e) {
             out.ok = false;
             out[k] = { ok: false, message: e.message };
